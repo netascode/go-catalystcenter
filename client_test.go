@@ -222,3 +222,64 @@ func TestClientWaitTask(t *testing.T) {
 	_, err = client.WaitTask(&Req{}, &Res{Raw: `{"executionId": "123"}`})
 	assert.Error(t, err)
 }
+
+// TestClientHTTPError tests that error status codes are returned as HTTPError.
+func TestClientHTTPError(t *testing.T) {
+	defer gock.Off()
+	var httpErr *HTTPError
+
+	retryClient, _ := NewClient(testURL, "usr", "pwd", MaxRetries(1), BackoffMinDelay(0), BackoffMaxDelay(0))
+	gock.InterceptClient(retryClient.HttpClient)
+	retryClient.Token = "ABC"
+
+	// Error status code without retries
+	client := authenticatedTestClient()
+	gock.New(testURL).Get("/url").Reply(404).BodyString(`{"response": {"errorCode": "NCND00001"}}`)
+	res, err := client.Get("/url")
+	if assert.ErrorAs(t, err, &httpErr) {
+		assert.Equal(t, 404, httpErr.StatusCode)
+		assert.Equal(t, "HTTP Request failed: StatusCode 404", err.Error())
+	}
+	assert.Equal(t, "NCND00001", res.Get("response.errorCode").String())
+
+	// Error status code that is not retried
+	gock.New(testURL).Get("/url").Reply(500)
+	_, err = retryClient.Get("/url")
+	if assert.ErrorAs(t, err, &httpErr) {
+		assert.Equal(t, 500, httpErr.StatusCode)
+		assert.Equal(t, "HTTP Request failed: StatusCode 500", err.Error())
+	}
+
+	// Retried status code after the retries are exhausted
+	gock.New(testURL).Get("/url").Times(2).Reply(503)
+	_, err = retryClient.Get("/url")
+	if assert.ErrorAs(t, err, &httpErr) {
+		assert.Equal(t, 503, httpErr.StatusCode)
+	}
+	assert.True(t, gock.IsDone())
+
+	// 401 after re-authentication
+	gock.New(testURL).Get("/url").Reply(401)
+	gock.New(testURL).Post("/dna/system/api/v1/auth/token").Reply(200).BodyString(`{"Token": "DEF"}`)
+	gock.New(testURL).Get("/url").Reply(401)
+	_, err = client.Get("/url")
+	if assert.ErrorAs(t, err, &httpErr) {
+		assert.Equal(t, 401, httpErr.StatusCode)
+		assert.Equal(t, "HTTP Request failed: StatusCode 401 (after re-authentication)", err.Error())
+	}
+
+	// 401 on task status check after re-authentication
+	gock.New(testURL).Get("/api/v1/task/123").Reply(401)
+	gock.New(testURL).Post("/dna/system/api/v1/auth/token").Reply(200).BodyString(`{"Token": "DEF"}`)
+	gock.New(testURL).Get("/api/v1/task/123").Reply(401)
+	_, err = client.WaitTask(&Req{}, &Res{Raw: `{"response": {"taskId": "123"}}`})
+	if assert.ErrorAs(t, err, &httpErr) {
+		assert.Equal(t, 401, httpErr.StatusCode)
+	}
+
+	// No response
+	gock.New(testURL).Get("/url").ReplyError(errors.New("fail"))
+	_, err = client.Get("/url")
+	assert.Error(t, err)
+	assert.False(t, errors.As(err, &httpErr))
+}

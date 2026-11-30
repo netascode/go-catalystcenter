@@ -1,3 +1,7 @@
+## 0.2.1 (unreleased)
+
+- Return `HTTPError` with the HTTP status code when a request fails with an error status code, keeping the existing error message
+
 ## 0.2.0
 
 - Add `UserAgent` option to set a custom HTTP User-Agent string on authentication, API, and async task-polling requests
