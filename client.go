@@ -32,6 +32,41 @@ var SynchronousApiEndpoints = [...]string{
 	"/dna/intent/api/v1/global-pool",
 }
 
+// HTTPError is returned when Catalyst Center answers an API request with an error status code.
+// Login failures are not HTTPErrors, so that the status code of a failed login is not mistaken for the
+// status code of the request that triggered it. Errors where no response was received, such as connection
+// failures and timeouts, are not HTTPErrors either.
+//
+//	var httpErr *cc.HTTPError
+//	if errors.As(err, &httpErr) && httpErr.StatusCode == 404 { ... }
+type HTTPError struct {
+	// StatusCode is the HTTP status code of the response.
+	StatusCode int
+	// Message is the error message.
+	Message string
+}
+
+func (e *HTTPError) Error() string {
+	return e.Message
+}
+
+func newHTTPError(statusCode int, format string, a ...any) *HTTPError {
+	return &HTTPError{StatusCode: statusCode, Message: fmt.Sprintf(format, a...)}
+}
+
+// AuthenticationError is returned when Catalyst Center rejects the credentials with HTTP 401 or 403.
+// Requests that log in first return it wrapped, so use errors.As to detect it.
+type AuthenticationError struct {
+	// StatusCode is the HTTP status code of the login response.
+	StatusCode int
+	// Message is the error message.
+	Message string
+}
+
+func (e *AuthenticationError) Error() string {
+	return e.Message
+}
+
 // Client is an HTTP Catalyst Center client.
 // Always use NewClient to construct it, otherwise requests will panic.
 type Client struct {
@@ -276,7 +311,7 @@ func (client *Client) Do(req Req) (Res, error) {
 		} else if httpRes.StatusCode == 401 {
 			if req.ReAuthAttempted {
 				log.Printf("[ERROR] Original request failed with 401 even after re-authentication. Returning 401.")
-				return res, fmt.Errorf("HTTP Request failed: StatusCode %v (after re-authentication)", httpRes.StatusCode)
+				return res, newHTTPError(httpRes.StatusCode, "HTTP Request failed: StatusCode %v (after re-authentication)", httpRes.StatusCode)
 			}
 
 			log.Printf("[WARNING] Received 401 Unauthorized. Attempting to re-authenticate.")
@@ -294,7 +329,7 @@ func (client *Client) Do(req Req) (Res, error) {
 		} else {
 			if ok := client.Backoff(attempts); !ok {
 				log.Printf("[ERROR] HTTP Request failed: StatusCode %v", httpRes.StatusCode)
-				return res, fmt.Errorf("HTTP Request failed: StatusCode %v", httpRes.StatusCode)
+				return res, newHTTPError(httpRes.StatusCode, "HTTP Request failed: StatusCode %v", httpRes.StatusCode)
 			} else if httpRes.StatusCode == 429 {
 				retryAfter := httpRes.Header.Get("Retry-After")
 				retryAfterDuration := time.Duration(0)
@@ -313,7 +348,7 @@ func (client *Client) Do(req Req) (Res, error) {
 				continue
 			} else {
 				log.Printf("[ERROR] HTTP Request failed: StatusCode %v", httpRes.StatusCode)
-				return res, fmt.Errorf("HTTP Request failed: StatusCode %v", httpRes.StatusCode)
+				return res, newHTTPError(httpRes.StatusCode, "HTTP Request failed: StatusCode %v", httpRes.StatusCode)
 			}
 		}
 	}
@@ -364,7 +399,7 @@ func (client *Client) WaitTask(req *Req, res *Res) (Res, error) {
 			if httpTaskRes.StatusCode == 401 {
 				if reAuthAttempted {
 					log.Printf("[ERROR] Task status check failed with 401 even after re-authentication. Returning 401.")
-					return Res{}, fmt.Errorf("task status check failed: StatusCode 401 (after re-authentication)")
+					return Res{}, newHTTPError(httpTaskRes.StatusCode, "task status check failed: StatusCode 401 (after re-authentication)")
 				}
 
 				log.Printf("[WARNING] Task status check received 401 Unauthorized. Attempting to re-authenticate.")
@@ -572,6 +607,9 @@ func (client *Client) Login() error {
 	}
 	if httpRes.StatusCode != 200 {
 		log.Printf("[ERROR] Authentication failed: StatusCode %v", httpRes.StatusCode)
+		if httpRes.StatusCode == 401 || httpRes.StatusCode == 403 {
+			return &AuthenticationError{StatusCode: httpRes.StatusCode, Message: "authentication failed"}
+		}
 		return errors.New("authentication failed")
 	}
 	defer httpRes.Body.Close()
