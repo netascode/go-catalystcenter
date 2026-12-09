@@ -283,3 +283,41 @@ func TestClientHTTPError(t *testing.T) {
 	assert.Error(t, err)
 	assert.False(t, errors.As(err, &httpErr))
 }
+
+// TestClientAuthenticationError tests that rejected credentials are returned as AuthenticationError.
+func TestClientAuthenticationError(t *testing.T) {
+	defer gock.Off()
+	client := testClient()
+	reAuthClient := authenticatedTestClient()
+	var authErr *AuthenticationError
+	var httpErr *HTTPError
+
+	// Rejected credentials
+	for _, status := range []int{401, 403} {
+		gock.New(testURL).Post("/dna/system/api/v1/auth/token").Reply(status)
+		err := client.Login()
+		if assert.ErrorAs(t, err, &authErr) {
+			assert.Equal(t, status, authErr.StatusCode)
+			assert.Equal(t, "authentication failed", err.Error())
+		}
+	}
+
+	// Other error status code
+	gock.New(testURL).Post("/dna/system/api/v1/auth/token").Reply(500)
+	err := client.Login()
+	assert.Error(t, err)
+	assert.False(t, errors.As(err, &authErr))
+
+	// Rejected credentials before a request
+	gock.New(testURL).Post("/dna/system/api/v1/auth/token").Reply(401)
+	_, err = client.Get("/url")
+	assert.ErrorAs(t, err, &authErr)
+	assert.False(t, errors.As(err, &httpErr))
+
+	// Rejected credentials on re-authentication after a 401
+	gock.New(testURL).Get("/url").Reply(401)
+	gock.New(testURL).Post("/dna/system/api/v1/auth/token").Reply(401)
+	_, err = reAuthClient.Get("/url")
+	assert.ErrorAs(t, err, &authErr)
+	assert.False(t, errors.As(err, &httpErr))
+}

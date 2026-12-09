@@ -1,6 +1,7 @@
 ## 0.2.1 (unreleased)
 
 - Return `HTTPError` with the HTTP status code when a request fails with an error status code, keeping the existing error message
+- Return `AuthenticationError` with the HTTP status code when Catalyst Center rejects the credentials (HTTP 401 or 403), keeping the existing error message
 
 ## 0.2.0
 

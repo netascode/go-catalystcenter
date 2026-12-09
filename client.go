@@ -32,8 +32,10 @@ var SynchronousApiEndpoints = [...]string{
 	"/dna/intent/api/v1/global-pool",
 }
 
-// HTTPError is returned when Catalyst Center answers a request with an error status code.
-// Errors where no response was received, such as connection failures and timeouts, are not HTTPErrors.
+// HTTPError is returned when Catalyst Center answers an API request with an error status code.
+// Login failures are not HTTPErrors, so that the status code of a failed login is not mistaken for the
+// status code of the request that triggered it. Errors where no response was received, such as connection
+// failures and timeouts, are not HTTPErrors either.
 //
 //	var httpErr *cc.HTTPError
 //	if errors.As(err, &httpErr) && httpErr.StatusCode == 404 { ... }
@@ -50,6 +52,19 @@ func (e *HTTPError) Error() string {
 
 func newHTTPError(statusCode int, format string, a ...any) *HTTPError {
 	return &HTTPError{StatusCode: statusCode, Message: fmt.Sprintf(format, a...)}
+}
+
+// AuthenticationError is returned when Catalyst Center rejects the credentials with HTTP 401 or 403.
+// Requests that log in first return it wrapped, so use errors.As to detect it.
+type AuthenticationError struct {
+	// StatusCode is the HTTP status code of the login response.
+	StatusCode int
+	// Message is the error message.
+	Message string
+}
+
+func (e *AuthenticationError) Error() string {
+	return e.Message
 }
 
 // Client is an HTTP Catalyst Center client.
@@ -592,6 +607,9 @@ func (client *Client) Login() error {
 	}
 	if httpRes.StatusCode != 200 {
 		log.Printf("[ERROR] Authentication failed: StatusCode %v", httpRes.StatusCode)
+		if httpRes.StatusCode == 401 || httpRes.StatusCode == 403 {
+			return &AuthenticationError{StatusCode: httpRes.StatusCode, Message: "authentication failed"}
+		}
 		return errors.New("authentication failed")
 	}
 	defer httpRes.Body.Close()
